@@ -15,5 +15,7 @@ class Settings(BaseSettings):
     algorithm: str = "HS256" # hashning algorithm
     access_token_expire_minutes: int = 30  #tokne expire in 30 minutes
 
+    max_upload_size_bytes: int = 5 * 1024 * 1024
+
 
 settings= Settings()  # load everything from env file

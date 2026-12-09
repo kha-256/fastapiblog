@@ -36,8 +36,7 @@ class UserUpdate(BaseModel):
     email: EmailStr | None = Field(
         default=None, max_length=120
     )  # emailStr auto check type email
-    image_file: str | None = Field(default=None, min_length=1, max_length=200)
-
+    
 class Token(BaseModel):
     access_token: str
     token_type: str 

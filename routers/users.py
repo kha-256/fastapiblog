@@ -1,10 +1,16 @@
 ## Imports for Users Router
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, status
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
+
+from PIL import UnidentifiedImageError
+
+from starlette.concurrency import run_in_threadpool
+
+from image_utils import delete_profile_image, process_profile_image
 
 import models
 from database import get_db
@@ -215,9 +221,7 @@ async def update_user(
         user.username = user_update.username
     if user_update.email is not None:
         user.email = user_update.email.lower()
-    if user_update.image_file is not None:
-        user.image_file = user_update.image_file
-
+ 
     await db.commit()
     await db.refresh(user)
 
@@ -247,5 +251,97 @@ async def update_user(user_id: int,  current_user: CurrentUser,db: Annotated[Asy
             status_code=status.HTTP_404_NOT_FOUND, detail="User not found"
         )
 
+    old_filename= user.image_file
+
     await db.delete(user)  # we need await in delete
     await db.commit()
+
+    # delete only after database work is done
+    if old_filename:
+        delete_profile_image(old_filename)
+
+
+
+## Upload Profile Picture Endpoint
+@router.patch("/{user_id}/picture", response_model=UserPrivate)  # patch becuase we are updating
+async def upload_profile_picture(
+    user_id: int,
+    file: UploadFile,  # special type for file api as we are loading file not json and also give additiona methods like file.size, file.type or file.read
+    current_user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+
+    # checking authorization
+    if current_user.id != user_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Not authorized to update this user's picture",
+        )
+
+    # read file content
+    content = await file.read()
+
+    # then calculate size of file
+    if len(content) > settings.max_upload_size_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"File too large. Maximum size is {settings.max_upload_size_bytes // (1024 * 1024)}MB",
+        )
+    
+    # actual image processing is going on here
+    try:
+        new_filename = await run_in_threadpool(process_profile_image, content)
+    except UnidentifiedImageError as err:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid image file. Please upload a valid image (JPEG, PNG, GIF, WebP).",
+        ) from err
+
+
+    # save olf file name here
+    old_filename = current_user.image_file
+
+   # update database with new file
+    current_user.image_file = new_filename
+    await db.commit()
+    await db.refresh(current_user)
+
+    # then delete old file
+    # the reason we are deleting old file later after saving new file is that if databse opeartion fail we still not loose first file
+    # in other case we just have an extra file that is new file and first file still retain
+    if old_filename:
+        delete_profile_image(old_filename)
+
+    return current_user
+
+
+
+
+## Delete Profile Picture Endpoint
+@router.delete("/{user_id}/picture", response_model=UserPrivate)
+async def delete_user_picture(
+    user_id: int,
+    current_user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    if current_user.id != user_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Not authorized to delete this user's picture",
+        )
+
+    old_filename = current_user.image_file
+
+    if old_filename is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No profile picture to delete",
+        )
+
+    current_user.image_file = None
+    await db.commit()
+    await db.refresh(current_user)
+
+    delete_profile_image(old_filename)
+
+    return current_user
